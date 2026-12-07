@@ -9,7 +9,6 @@ from pathlib import Path
 from .client import FlashAirClient, FlashAirError, RemoteFile
 from .history import HistoryRecord, SuccessfulTransfers, TransferHistory, legacy_completed
 from .naming import FilenamePolicy
-from .staging import StagingUse, maintain_staging
 
 PHOTO_EXTENSIONS = {".jpg", ".jpeg", ".orf", ".nef", ".cr2", ".cr3", ".arw", ".dng", ".tif", ".tiff", ".png", ".heif", ".heic", ".mp4", ".mov"}
 
@@ -36,10 +35,7 @@ class SyncEngine:
     def __init__(self, client: FlashAirClient, destination: Path, staging: Path, history_path: Path | None = None, naming: FilenamePolicy | None = None, progress=None, *, successful_history: Path | None = None,
                  source_identity: str = "", legacy_history_paths=(), force_redownload: bool = False):
         self.client, self.destination, self.staging = client, Path(destination), Path(staging)
-        self._history_path = Path(history_path) if history_path is not None else self.staging / "history.sqlite3"
-        self._history = None
-        self._stage_use = None
-        maintain_staging(self.staging)
+        self.history = TransferHistory(history_path or self.staging / "history.sqlite3")
         self.successes = SuccessfulTransfers(successful_history) if successful_history else None
         self.source_identity = source_identity
         self.legacy_history_paths = tuple(Path(p) for p in legacy_history_paths)
@@ -51,18 +47,6 @@ class SyncEngine:
         self.naming = naming or FilenamePolicy()
         self.progress = progress
 
-    def _prepare_staging(self):
-        if self._stage_use is None:
-            self._stage_use = StagingUse(self.staging).__enter__()
-
-    @property
-    def history(self):
-        if self._history is None:
-            if self._history_path.parent == self.staging:
-                self._prepare_staging()
-            self._history = TransferHistory(self._history_path)
-        return self._history
-
     def _progress(self, event, **values):
         if self.progress is not None:
             try: self.progress(event, **values)
@@ -72,28 +56,15 @@ class SyncEngine:
         if self.successes or self.force_redownload:
             # FlashAir listings lack stable per-content identifiers. Recheck bytes to detect reused names.
             return False
-        if self._history is None and not self._history_path.is_file(): return False
         old=self.history.completed(remote.path,remote.size,key_time)
         return bool(old and Path(old.destination).is_file() and Path(old.destination).stat().st_size == remote.size)
 
     def pause(self): self.paused = True
     def resume(self): self.paused = False
     def close(self):
-        try:
-            if self._history is not None:
-                self._history.close()
-                self._history = None
+        try: self.history.close()
         finally:
-            try:
-                if self.successes:
-                    self.successes.close()
-                    self.successes = None
-            finally:
-                if self._stage_use is not None:
-                    self._stage_use.__exit__()
-                    self._stage_use = None
-                else:
-                    maintain_staging(self.staging, remove_empty=True)
+            if self.successes: self.successes.close()
     def __enter__(self): return self
     def __exit__(self, *_): self.close()
     def scan_now(self, options: SyncOptions) -> SyncResult:
@@ -150,6 +121,7 @@ class SyncEngine:
 
     def _transfer(self, remote: RemoteFile, key_time: str | None, sequence: int) -> bool:
         self.destination.mkdir(parents=True, exist_ok=True)
+        self.staging.mkdir(parents=True, exist_ok=True)
         if self.progress is not None and isinstance(self.client, FlashAirClient):
             data = self.client.fetch(remote.path, progress=lambda received, attempt:
                                      self._progress('bytes', received=received, attempt=attempt))
@@ -196,7 +168,6 @@ class SyncEngine:
                     return True
         # Stage on the same volume and publish without overwriting another file.
         # On Windows rename is exclusive; on POSIX link is exclusive.
-        self._prepare_staging()
         fd, temp_name = tempfile.mkstemp(suffix='.part', dir=self.staging)
         temp = Path(temp_name)
         try:

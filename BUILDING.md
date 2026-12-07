@@ -1,12 +1,23 @@
-# Building the Windows application
+# Build and test on Windows x64
 
-This candidate was built on 64-bit Windows with CPython 3.12.14, PyInstaller 6.22.3, pyinstaller-hooks-contrib 2026.8, Pillow 13.0.0, six 1.17.0, pywin32-ctypes 0.2.3, pefile 2024.8.26, altgraph 0.17.5 and setuptools 84.0.0; Inno Setup 6 compiles the installer. These versions are an inventory, not a hash-locked reproducibility guarantee.
+Use CPython 3.12.10 with Tcl/Tk, the pinned packages in `requirements-windows-build.txt`, and Inno Setup 6 (qualification uses 6.7.1). The pinned dependencies come from PyPI; a fresh machine needs normal access to PyPI and Python/Inno distributions, or an independently verified dependency cache. The source tree includes the required vendored pystray Python files and license texts, not a portable copy of the Windows toolchain.
 
-Install build dependencies in an isolated environment. From the source directory run:
+From a clean checkout in PowerShell:
 
 ```powershell
-./packaging/build.ps1 -ReleaseLabel 0.1.0 -Python <path-to-python.exe> -PystraySource (Resolve-Path ./vendor/pystray).Path
-& <path-to-ISCC.exe> ./packaging/OpenFlashAir-0.1.0.iss
+py -3.12 -m venv .venv
+$python = (Resolve-Path .venv/Scripts/python.exe).Path
+& $python -m pip install -r requirements-windows-build.txt
+$env:PYTHONPATH = (Resolve-Path vendor).Path
+& $python -m unittest discover -s tests -v
+Remove-Item Env:PYTHONPATH
+$commit = (git rev-parse HEAD).Trim()
+./packaging/build.ps1 -ReleaseLabel 0.2.0-ssc.2 -Python $python -PystraySource (Resolve-Path vendor/pystray).Path -BuildCommit $commit
+& $python packaging/verify_packaged_resources.py dist/OpenFlashAir-0.2.0-ssc.2/OpenFlashAir
+& <path-to-ISCC.exe> ./packaging/OpenFlashAir-0.2.0-ssc.2.iss
+Get-FileHash -Algorithm SHA256 outputs/OpenFlashAir-Setup-0.2.0-ssc.2.exe
 ```
 
-The LGPL-covered pystray 0.19.5 source is in `vendor/pystray`. The build excludes it from the frozen Python archive and copies it to `_internal/pystray`, where a user may replace it with an interface-compatible modified version. Retain its copyright notices, LGPL/GPL texts, and applicable build and distribution materials. Running the resulting executable from protected Program Files may require administrator permission to replace files; a writable copy can be used for testing modifications.
+To run from source, keep `PYTHONPATH` pointing at `vendor` and run `& $python run_openflashair.py`. Do not share a virtual environment or reuse its binaries as release inputs.
+
+The packaged build embeds the exact source commit and actual UTC build time. A fresh build is qualified by source, tests, assets and packaging, not by byte identity. The installer is unsigned; verify provenance before running it and do not assume a build is cleared for public redistribution. See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

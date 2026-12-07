@@ -1,27 +1,16 @@
 # OpenFlashAir
 
-OpenFlashAir is a Windows application for browsing and downloading photographs from Toshiba FlashAir cards. It provides manual and automatic synchronization, a thumbnail gallery, prioritized selections, photo previews and metadata, and locally mounted card connection settings.
+OpenFlashAir is a Windows desktop application for browsing and downloading photos from Toshiba FlashAir cards. It supports manual and automatic scans, thumbnails, ordered selections, and photo metadata. SKU mode keeps new photos in separate listing folders without writing confirmed duplicates into the next folder.
 
-## Compatibility
+## Start
 
-- FlashAir W-04: tested by the owner.
-- W-03: expected to be compatible, but not tested.
-- W-02 and W-01: compatibility unknown.
-- Windows: see the installation guide. Specific supported versions have not yet been established.
-- Linux and macOS are not currently supported; community ports are welcome.
+Use 64-bit Windows Python with Tcl/Tk, then run the commands in [BUILDING.md](BUILDING.md). See [USER-GUIDE.md](USER-GUIDE.md) for ordinary use and [SSC-TEST-AND-ROLLBACK.md](SSC-TEST-AND-ROLLBACK.md) for SKU use, safe upgrades and rollback.
 
-Download the Windows installer from the project's GitHub Releases page once published. The installer is unsigned; Windows SmartScreen or antivirus software may show a warning. Verify its origin and compare its SHA-256 checksum with the release listing before deciding whether to run it. A checksum alone does not authenticate the publisher. See [USER-GUIDE.md](USER-GUIDE.md) for setup and safety guidance and [RELEASE-NOTES.md](RELEASE-NOTES.md) for the candidate's status.
+- FlashAir W-04 has been tested. W-03 is expected to be compatible but not qualified; W-01/W-02 are unverified.
+- Windows x64 is the build target; Linux/macOS application support is not claimed.
+- This repository publishes source, not a new Windows installer. Older releases remain as historical records.
+- Synchronized destinations are ordinary filesystem folders; the application neither signs into sync services nor verifies remote upload.
 
-Application code is available under the [MIT License](LICENSE); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) for separate dependency terms and unresolved native-library review. OpenFlashAir is an independent project; affiliation with Toshiba or Kioxia is not implied.
+[Architecture](ARCHITECTURE.md) · [Changelog](CHANGELOG.md) · [Build and handoff](HANDOFF.md)
 
-## Run from source on Windows
-
-Install 64-bit Python 3.12 with Tcl/Tk support from [python.org](https://www.python.org/downloads/windows/), then run in PowerShell from this directory:
-
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install "Pillow>=10" "pystray==0.19.5"
-.\.venv\Scripts\python.exe run_openflashair.py
-```
-
-Python 3.12 was used for qualification; other versions have not been qualified. Keep `openflashair/assets` alongside the source. See [BUILDING.md](BUILDING.md) for Windows packaging and replaceable pystray instructions.
+Application source is under the existing [MIT license](LICENSE). Vendored pystray and other resources retain their separate terms; see [Third-party notices](THIRD-PARTY-NOTICES.md) and [Artwork provenance](ARTWORK-PROVENANCE.md). OpenFlashAir is an independent project and is not affiliated with Toshiba or Kioxia.
