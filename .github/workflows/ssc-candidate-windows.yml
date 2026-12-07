@@ -1,7 +1,7 @@
-name: SSC Windows owner candidate
+name: SSC staging Windows owner candidate
 on:
   push:
-    branches: [dev-ssc-002-20261207]
+    branches: [dev-ssc-staging-20261207]
 permissions:
   contents: read
 jobs:
@@ -33,24 +33,24 @@ jobs:
           $pkg = Join-Path $env:RUNNER_TEMP 'ssc-deliverable'
           New-Item -ItemType Directory -Path $pkg | Out-Null
           python -m pip freeze --all | Set-Content -LiteralPath (Join-Path $pkg 'windows-python-dependencies.txt')
-          & ./packaging/build.ps1 -ReleaseLabel '0.2.0-ssc.1' -Python (Get-Command python).Source -PystraySource (Resolve-Path 'vendor/pystray').Path -BuildCommit $env:GITHUB_SHA
-          $bundle = 'dist/OpenFlashAir-0.2.0-ssc.1/OpenFlashAir'
+          & ./packaging/build.ps1 -ReleaseLabel '0.2.0-ssc.2' -Python (Get-Command python).Source -PystraySource (Resolve-Path 'vendor/pystray').Path -BuildCommit $env:GITHUB_SHA
+          $bundle = 'dist/OpenFlashAir-0.2.0-ssc.2/OpenFlashAir'
           python packaging/verify_packaged_resources.py $bundle
           $metadata = Get-Content -LiteralPath "$bundle/_internal/openflashair/build-metadata.json" -Raw | ConvertFrom-Json
           if ($metadata.commit -ne $env:GITHUB_SHA -or -not $metadata.built_utc) { throw 'Packaged metadata verification failed' }
           $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pkg 'build-metadata.json')
           $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
           if (-not (Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command 'ISCC.exe' -ErrorAction Stop).Source }
-          & $iscc 'packaging/OpenFlashAir-0.2.0-ssc.1.iss'
-          $installer = 'outputs/OpenFlashAir-Setup-0.2.0-ssc.1.exe'
+          & $iscc 'packaging/OpenFlashAir-0.2.0-ssc.2.iss'
+          $installer = 'outputs/OpenFlashAir-Setup-0.2.0-ssc.2.exe'
           Copy-Item -LiteralPath $installer -Destination $pkg
           Copy-Item -LiteralPath 'BUILDING-SSC.md','SSC-TEST-AND-ROLLBACK.md' -Destination $pkg
-          git archive --format=zip --prefix=OpenFlashAir-source/ -o (Join-Path $pkg 'OpenFlashAir-0.2.0-ssc.1-source.zip') HEAD
+          git archive --format=zip --prefix=OpenFlashAir-source/ -o (Join-Path $pkg 'OpenFlashAir-0.2.0-ssc.2-source.zip') HEAD
           Get-ChildItem -LiteralPath $pkg -File | Get-FileHash -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
             Set-Content -LiteralPath (Join-Path $pkg 'SHA256SUMS.txt') -Encoding ascii
           Get-Content -LiteralPath (Join-Path $pkg 'SHA256SUMS.txt')
-          $plain = Join-Path $env:RUNNER_TEMP 'OpenFlashAir-0.2.0-ssc.1-owner.zip'
+          $plain = Join-Path $env:RUNNER_TEMP 'OpenFlashAir-0.2.0-ssc.2-owner.zip'
           Compress-Archive -Path "$pkg/*" -DestinationPath $plain -CompressionLevel Optimal
           Get-FileHash -LiteralPath $plain -Algorithm SHA256 | Format-List
           $sealed = Join-Path $env:RUNNER_TEMP 'ssc-owner-candidate.cms'
@@ -62,7 +62,7 @@ jobs:
       - name: Transfer encrypted owner candidate only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ssc-owner-candidate-encrypted
+          name: ssc-staging-owner-candidate-encrypted
           path: ${{ runner.temp }}/ssc-owner-candidate.cms
           if-no-files-found: error
           retention-days: 1
