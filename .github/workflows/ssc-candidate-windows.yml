@@ -1,0 +1,67 @@
+name: SSC Windows owner candidate
+on:
+  push:
+    branches: [dev-ssc-002-20261207]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Test Windows source and package internal candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Checkout commit mismatch' }
+          $configHash = (Get-FileHash -LiteralPath 'openflashair/config_editor.py' -Algorithm SHA256).Hash
+          if ($configHash -ne '564D75051D365941B7E503560BFAAB851241CF27172FC8EBF0D2579B51053A97') { throw 'Config editor source does not match release ZIP' }
+          python --version
+          python -m pip install --disable-pip-version-check 'Pillow==13.0.0' 'PyInstaller==6.22.3' 'pyinstaller-hooks-contrib==2026.8' 'six==1.17.0' 'pywin32-ctypes==0.2.3' 'pefile==2024.8.26' 'altgraph==0.17.5' 'setuptools==84.0.0'
+          python -c 'import tkinter as tk; r=tk.Tk(); r.withdraw(); r.update(); r.destroy()'
+          python -m unittest discover -s tests -v
+          $pkg = Join-Path $env:RUNNER_TEMP 'ssc-deliverable'
+          New-Item -ItemType Directory -Path $pkg | Out-Null
+          python -m pip freeze --all | Set-Content -LiteralPath (Join-Path $pkg 'windows-python-dependencies.txt')
+          & ./packaging/build.ps1 -ReleaseLabel '0.2.0-ssc.1' -Python (Get-Command python).Source -PystraySource (Resolve-Path 'vendor/pystray').Path -BuildCommit $env:GITHUB_SHA
+          $bundle = 'dist/OpenFlashAir-0.2.0-ssc.1/OpenFlashAir'
+          python packaging/verify_packaged_resources.py $bundle
+          $metadata = Get-Content -LiteralPath "$bundle/_internal/openflashair/build-metadata.json" -Raw | ConvertFrom-Json
+          if ($metadata.commit -ne $env:GITHUB_SHA -or -not $metadata.built_utc) { throw 'Packaged metadata verification failed' }
+          $metadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $pkg 'build-metadata.json')
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command 'ISCC.exe' -ErrorAction Stop).Source }
+          & $iscc 'packaging/OpenFlashAir-0.2.0-ssc.1.iss'
+          $installer = 'outputs/OpenFlashAir-Setup-0.2.0-ssc.1.exe'
+          Copy-Item -LiteralPath $installer -Destination $pkg
+          Copy-Item -LiteralPath 'BUILDING-SSC.md','SSC-TEST-AND-ROLLBACK.md' -Destination $pkg
+          git archive --format=zip --prefix=OpenFlashAir-source/ -o (Join-Path $pkg 'OpenFlashAir-0.2.0-ssc.1-source.zip') HEAD
+          Get-ChildItem -LiteralPath $pkg -File | Get-FileHash -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash)  $(Split-Path -Leaf $_.Path)" } |
+            Set-Content -LiteralPath (Join-Path $pkg 'SHA256SUMS.txt') -Encoding ascii
+          Get-Content -LiteralPath (Join-Path $pkg 'SHA256SUMS.txt')
+          $plain = Join-Path $env:RUNNER_TEMP 'OpenFlashAir-0.2.0-ssc.1-owner.zip'
+          Compress-Archive -Path "$pkg/*" -DestinationPath $plain -CompressionLevel Optimal
+          Get-FileHash -LiteralPath $plain -Algorithm SHA256 | Format-List
+          $sealed = Join-Path $env:RUNNER_TEMP 'ssc-owner-candidate.cms'
+          $openssl = Join-Path $env:ProgramFiles 'Git/usr/bin/openssl.exe'
+          if (-not (Test-Path -LiteralPath $openssl)) { $openssl = (Get-Command 'openssl.exe' -ErrorAction Stop).Source }
+          & $openssl cms -encrypt -binary -aes-256-gcm -outform DER -in $plain -out $sealed '.github/ssc-candidate-delivery.pem'
+          if (-not (Test-Path -LiteralPath $sealed -PathType Leaf)) { throw 'Candidate transfer encryption failed' }
+          Remove-Item -LiteralPath $plain
+      - name: Transfer encrypted owner candidate only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ssc-owner-candidate-encrypted
+          path: ${{ runner.temp }}/ssc-owner-candidate.cms
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
