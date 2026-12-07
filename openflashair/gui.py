@@ -1200,9 +1200,9 @@ class App(ttk.Frame):
         self._connection_checked_at=datetime.now(); self.connection_status.set(state); self.connection_checked.set('Last checked: '+self._display_timestamp(self._connection_checked_at))
     def _finish_scan(self,automatic=False):
         self.scanning=False; self._transfer_plan=None
-        self._maintain_destination_stage()
         if getattr(self,'_closing',False):
             self._finish_close_main_window(); return
+        self._maintain_destination_stage()
         if self._transfer_after is not None: self.after_cancel(self._transfer_after); self._transfer_after=None
         self._update_transfer_display()
         if not self._operation_failed: self.operation.set('Activity: ready')
