@@ -22,6 +22,8 @@ from .thumbnail import ThumbnailClient
 from .queue import DownloadQueue
 from .config_editor import ConfigEditor
 from .history import TransferHistory
+from .sku import sku_folder
+from .build_info import REPOSITORY, diagnostic_text
 from .media import decode_image, local_image_metadata, local_capture_time
 from .credentials import protect_secret, unprotect_secret
 from .tray import TrayController
@@ -166,6 +168,21 @@ class App(ttk.Frame):
         if not existing_settings: self._save_settings(date_display_format=self.date_format,time_display_format=self.time_format)
         saved_endpoint=defaults.get('endpoint',default_endpoint); saved_destination=defaults.get('destination',default_destination)
         self.endpoint=tk.StringVar(value=saved_endpoint if self._valid_endpoint(saved_endpoint) else default_endpoint); self.destination=tk.StringVar(value=saved_destination if self._valid_destination(saved_destination) else default_destination)
+        self._general_destination=self.destination.get()
+        self.sku_parent=tk.StringVar(value=defaults.get('sku_parent',''))
+        self.sku_entry=tk.StringVar(value=defaults.get('active_sku',''))
+        self.sku_enabled=tk.BooleanVar(value=bool(defaults.get('sku_enabled',False)))
+        self.active_sku=''
+        self.sku_display=tk.StringVar(value='General-purpose mode')
+        self._transfer_plan=None
+        if self.sku_enabled.get() and self.sku_entry.get():
+            try:
+                self.destination.set(str(sku_folder(Path(self.sku_parent.get()), self.sku_entry.get())))
+                self.active_sku=self.sku_entry.get().strip()
+                self.sku_display.set(f'Active SKU: {self.active_sku}')
+            except (OSError, ValueError):
+                self.destination.set('')
+                self.sku_display.set('SKU mode: choose a valid SKU folder')
         self.status=tk.StringVar(value='Ready — no card connection attempted'); self.auto=False; self._auto_has_started=False; self.scanning=False; self._operation_failed=False; self._active_scan_automatic=None; self._active_engine=None
         self.auto_state=tk.StringVar(value='Paused'); self.scan_counts=tk.StringVar(value='Discovered —  Downloaded —  Skipped —  Failed —')
         self.counter_values={name:tk.StringVar(value='—') for name in ('Discovered','Downloaded','Skipped','Failed')}
@@ -187,7 +204,23 @@ class App(ttk.Frame):
         self.filename_template=tk.StringVar(value=saved_template); self.filename_prefix=tk.StringVar(value=saved_prefix)
         self.log_expanded=self._load_log_expanded(); self.log_error_count=0
         ttk.Label(self,text='FlashAir endpoint',style='Dashboard.TLabel').grid(row=0,column=0,sticky='w',padx=(0,8)); endpoint_entry=tk.Entry(self,textvariable=self.endpoint,width=1,font=('Segoe UI',12),background='white',foreground='black',relief='sunken',bd=1); self.endpoint_entry=endpoint_entry; endpoint_entry.grid(row=0,column=1,sticky='ew',ipady=7); endpoint_entry.bind('<FocusOut>',lambda _event:self._save_connection_settings()); self.settings_button=self._create_settings_button(); self.settings_button.grid(row=0,column=2,padx=(8,0))
-        ttk.Label(self,text='Destination',style='Dashboard.TLabel').grid(row=1,column=0,sticky='w',padx=(0,8)); destination_entry=tk.Entry(self,textvariable=self.destination,width=1,font=('Segoe UI',12),background='white',foreground='black',relief='sunken',bd=1); self.destination_entry=destination_entry; destination_entry.grid(row=1,column=1,sticky='ew',ipady=7); destination_entry.bind('<FocusOut>',lambda _event:self._save_connection_settings()); ttk.Button(self,text='Browse…',width=12,command=self.browse,style='Large.TButton').grid(row=1,column=2,sticky='e',padx=(8,0))
+        ttk.Label(self,text='Destination',style='Dashboard.TLabel').grid(row=1,column=0,sticky='nw',padx=(0,8))
+        destination_box=ttk.Frame(self); destination_box.grid(row=1,column=1,sticky='ew'); destination_box.columnconfigure(0,weight=1)
+        self.destination_entry=tk.Entry(destination_box,textvariable=self.destination,width=1,font=('Segoe UI',12))
+        self.destination_entry.grid(row=0,column=0,sticky='ew',ipady=7)
+        self.destination_entry.bind('<FocusOut>',lambda _event:self._save_connection_settings())
+        self.destination_browse=ttk.Button(self,text='Browse…',width=12,command=self.browse,style='Large.TButton')
+        self.destination_browse.grid(row=1,column=2,sticky='n',padx=(8,0))
+        sku_controls=ttk.Frame(destination_box); sku_controls.grid(row=1,column=0,sticky='w',pady=(4,0))
+        self.sku_toggle=ttk.Checkbutton(sku_controls,text='SKU mode',variable=self.sku_enabled,command=self._set_sku_mode)
+        self.sku_toggle.pack(side='left')
+        self.sku_parent_button=ttk.Button(sku_controls,text='SKU parent…',command=self._choose_sku_parent)
+        self.sku_parent_button.pack(side='left',padx=(5,0))
+        self.sku_input=ttk.Entry(sku_controls,textvariable=self.sku_entry,width=16); self.sku_input.pack(side='left',padx=5)
+        self.sku_input.bind('<Return>',lambda _event:self._activate_sku())
+        self.sku_button=ttk.Button(sku_controls,text='New SKU',command=self._activate_sku); self.sku_button.pack(side='left')
+        ttk.Label(destination_box,textvariable=self.sku_display).grid(row=2,column=0,sticky='w')
+        self._update_destination_controls()
         sync_box=ttk.LabelFrame(self,text='Synchronization',padding=(10,5)); self.sync_box=sync_box; sync_box.grid(row=2,column=0,columnspan=3,sticky='ew',pady=(8,5)); sync_box.columnconfigure(0,weight=1); sync_box.columnconfigure(1,weight=1)
         manual_group=ttk.Frame(sync_box); self.manual_scan_group=manual_group; manual_group.grid(row=0,column=0,sticky='nw',padx=(0,12)); manual_group.columnconfigure(3,weight=1)
         self.manual_heading=ttk.Label(manual_group,text='Manual scan',style='SectionHeading.TLabel'); self.manual_heading.grid(row=0,column=0,columnspan=4,sticky='w',pady=(0,3))
@@ -273,6 +306,9 @@ class App(ttk.Frame):
         self.settings_popup.add_command(label='Filename Settings…',command=self.filename_settings)
         self.settings_popup.add_command(label='Edit FlashAir CONFIG…',command=self.config_editor)
         self.settings_popup.add_command(label='Date & Time Display…',command=self.date_time_settings)
+        self.settings_popup.add_separator()
+        self.settings_popup.add_command(label='Redownload card photos once…',command=self._redownload_once)
+        self.settings_popup.add_command(label='About',command=self._about)
         self._settings_tooltip=None; self._settings_tooltip_after=None
         return canvas
     def _show_settings_menu(self,event=None):
@@ -548,6 +584,7 @@ class App(ttk.Frame):
         if self._indicator_after is not None: self.after_cancel(self._indicator_after); self._indicator_after=None
     def _update_scan_controls(self):
         if getattr(self,'_tray',None) is not None: self._tray.set_state(self.auto,self.scanning)
+        self._update_destination_controls()
         if not hasattr(self,'scan_once_button'): return
         self.scan_once_button.configure(state=('disabled' if self.scanning else 'normal'))
         if not self.auto: self.auto_control_button.configure(state=('disabled' if self.scanning else 'normal'))
@@ -600,20 +637,116 @@ class App(ttk.Frame):
             self.gallery_selection_label.grid_configure(row=0,column=5,columnspan=1,sticky='e',padx=(12,8),pady=0)
             self.download_selected_button.grid_configure(row=0,column=6,columnspan=1,sticky='e',pady=0)
             self.pager_controls.grid_configure(row=0,column=1,sticky='e',pady=0)
+    def _update_destination_controls(self):
+        if not hasattr(self, 'sku_toggle'):
+            return
+        busy = self.scanning
+        sku = self.sku_enabled.get()
+        self.sku_toggle.configure(state='disabled' if busy else 'normal')
+        for widget in (self.sku_parent_button, self.sku_input, self.sku_button):
+            widget.configure(state='normal' if sku and not busy else 'disabled')
+        self.destination_browse.configure(state='disabled' if busy or sku else 'normal')
+        self.destination_entry.configure(state='disabled' if busy else 'readonly' if sku else 'normal')
+
+    def _remember_sku(self):
+        self._save_settings(sku_enabled=self.sku_enabled.get(),sku_parent=self.sku_parent.get(),active_sku=self.active_sku)
+
+    def _set_sku_mode(self):
+        if self.scanning:
+            self.sku_enabled.set(not self.sku_enabled.get())
+            return
+        self.selected=[]
+        if self.sku_enabled.get():
+            if self._valid_destination(self.destination.get()):
+                self._general_destination=self.destination.get()
+            self.active_sku=''
+            self.destination.set('')
+            self.sku_display.set('SKU mode: choose parent and enter a SKU')
+        else:
+            self.active_sku=''
+            self.destination.set(self._general_destination)
+            self.sku_display.set('General-purpose mode')
+        self._save_connection_settings()
+        self._remember_sku()
+        self._update_badges()
+
+    def _choose_sku_parent(self):
+        if self.scanning or not self.sku_enabled.get(): return
+        value=filedialog.askdirectory(initialdir=self.sku_parent.get() or self._general_destination)
+        if value and not self.scanning:
+            self.sku_parent.set(value); self.active_sku=''; self.destination.set('')
+            self.sku_display.set('SKU mode: enter a SKU and click New SKU')
+            self.selected=[]; self._remember_sku(); self._update_badges()
+
+    def _activate_sku(self):
+        if self.scanning or not self.sku_enabled.get(): return
+        try:
+            code=self.sku_entry.get().strip()
+            selected=sku_folder(Path(self.sku_parent.get()),code,create=True)
+        except (OSError,ValueError) as exc:
+            self.status.set(f'SKU folder not selected: {exc}')
+            return
+        self.active_sku=code; self.destination.set(str(selected)); self.selected=[]
+        self.sku_display.set(f'Active SKU: {code}')
+        self._remember_sku(); self._update_badges(); self._refresh_visible_download_indicators()
+
+    def _history_path(self):
+        return self._settings_path().with_name('successful-transfers.sqlite3')
+
+    def _about(self):
+        dialog=tk.Toplevel(self); dialog.title('About OpenFlashAir'); dialog.transient(self.winfo_toplevel())
+        location=Path(sys.executable).parent if getattr(sys,'frozen',False) else Path(__file__).resolve().parents[1]
+        details=diagnostic_text(location,self._settings_path(),self._history_path())
+        label=ttk.Label(dialog,text=details,justify='left',padding=12,wraplength=680)
+        label.pack(fill='both',expand=True)
+        def copy():
+            dialog.clipboard_clear(); dialog.clipboard_append(details); button.configure(text='Copied')
+        button=ttk.Button(dialog,text='Copy diagnostics',command=copy); button.pack(side='left',padx=12,pady=(0,12))
+        ttk.Button(dialog,text='Open repository',command=lambda:__import__('webbrowser').open(REPOSITORY)).pack(side='left',pady=(0,12))
+        ttk.Button(dialog,text='Close',command=dialog.destroy).pack(side='right',padx=12,pady=(0,12))
+
+    def _redownload_once(self):
+        if self.scanning or not self._destination_ready(): return
+        if messagebox.askyesno('Redownload once','Download all eligible photos into the current folder again? Existing photos will not be overwritten.',parent=self.winfo_toplevel()):
+            self.scan(force_redownload=True)
+
     def browse(self):
-        p=filedialog.askdirectory(initialdir=self.destination.get());
-        if p:self.destination.set(p); self._save_connection_settings()
+        if self.scanning or self.sku_enabled.get(): return
+        p=filedialog.askdirectory(initialdir=self.destination.get())
+        if p and not self.scanning: self.destination.set(p); self.selected=[]; self._save_connection_settings(); self._update_badges()
+
     def open_destination_folder(self):
         try:
             path=Path(self.destination.get())
-            if not path.is_dir(): raise FileNotFoundError('Destination folder does not exist or is inaccessible')
+            if not self._destination_ready() or not path.is_dir(): raise FileNotFoundError('Destination folder does not exist or is inaccessible')
             os.startfile(str(path))
         except (OSError,AttributeError) as exc:
             messagebox.showerror('Open Folder',f'Unable to open destination folder: {exc}',parent=self.winfo_toplevel())
+
+    def _destination_ready(self):
+        if not self._valid_destination(self.destination.get()): return False
+        if not self.sku_enabled.get(): return True
+        try:
+            return self.active_sku and sku_folder(Path(self.sku_parent.get()),self.active_sku) == Path(self.destination.get())
+        except (OSError,ValueError):
+            return False
+
+    def _snapshot_transfer_plan(self,force_redownload=False):
+        destination=Path(self.destination.get())
+        sku=self.sku_enabled.get()
+        naming=FilenamePolicy() if sku else FilenamePolicy(self.filename_template.get(),self.filename_prefix.get())
+        endpoint=self.endpoint.get().strip()
+        source_identity=hashlib.sha256(endpoint.rstrip('/').encode('utf-8')).hexdigest()
+        legacy=tuple(dict.fromkeys(folder/'.openflashair-staging'/'history.sqlite3'
+                                   for folder in (destination,Path(self._general_destination))))
+        self._transfer_plan=(endpoint,destination,naming,self._history_path(),source_identity,legacy,force_redownload)
+
     def make_engine(self):
-        self._save_connection_settings()
-        stage=Path(self.destination.get())/'.openflashair-staging'
-        return SyncEngine(FlashAirClient(self.endpoint.get()),Path(self.destination.get()),stage,naming=FilenamePolicy(self.filename_template.get(),self.filename_prefix.get()),progress=self._transfer_event)
+        endpoint,destination,naming,history,identity,legacy,redownload=self._transfer_plan
+        return SyncEngine(FlashAirClient(endpoint),destination,destination/'.openflashair-staging',
+                          naming=naming,progress=self._transfer_event,successful_history=history,
+                          source_identity=identity,legacy_history_paths=legacy,force_redownload=redownload)
+
     @staticmethod
     def _valid_endpoint(value):
         try:
@@ -625,8 +758,10 @@ class App(ttk.Frame):
         except (TypeError,ValueError): return False
     def _save_connection_settings(self):
         endpoint=self.endpoint.get().strip(); destination=self.destination.get().strip()
-        if self._valid_endpoint(endpoint) and self._valid_destination(destination):
-            self._save_settings(endpoint=endpoint,destination=destination)
+        if not self.sku_enabled.get() and self._valid_destination(destination):
+            self._general_destination=destination
+        if self._valid_endpoint(endpoint):
+            self._save_settings(endpoint=endpoint,destination=self._general_destination)
     @staticmethod
     def _credential_profile_key(values, config_path):
         """Keep profiles card-specific; never use an SSID or password as the key."""
@@ -1010,10 +1145,15 @@ class App(ttk.Frame):
             self._set_panel_activity('manual','complete','Complete'); self.operation.set('Activity: connection available'); self.status.set('Connection available'); self.add('Connection check: FlashAir available')
         else:
             self._set_panel_activity('manual','error','Error'); self.operation.set('Activity: card unavailable'); self.status.set('Card unavailable (no settings changed)'); self.add('Connection check: FlashAir unavailable')
-    def scan(self,automatic=False):
+    def scan(self,automatic=False,force_redownload=False):
         if not self.endpoint.get().strip():
             self.status.set('Client Mode awaiting discovery — configure or verify a Client address before scanning.'); self.add('Scan not started: Client endpoint is awaiting discovery.'); return
         if self.scanning: self.add('Scan rejected: another scan is in progress'); return
+        if not self._destination_ready():
+            self.status.set('Choose a valid destination or activate a SKU before scanning.')
+            if automatic: self._schedule_next()
+            return
+        self._save_connection_settings(); self._snapshot_transfer_plan(force_redownload)
         self.scanning=True; self._operation_failed=False; self._active_scan_automatic=automatic
         scan_endpoint=self.endpoint.get()
         if self._transfer_after is None: self._transfer_after=self.after(250,self._update_transfer_display)
@@ -1049,7 +1189,7 @@ class App(ttk.Frame):
     def _set_connection_status(self,state):
         self._connection_checked_at=datetime.now(); self.connection_status.set(state); self.connection_checked.set('Last checked: '+self._display_timestamp(self._connection_checked_at))
     def _finish_scan(self,automatic=False):
-        self.scanning=False
+        self.scanning=False; self._transfer_plan=None
         if getattr(self,'_closing',False):
             self._finish_close_main_window(); return
         if self._transfer_after is not None: self.after_cancel(self._transfer_after); self._transfer_after=None
@@ -1064,21 +1204,24 @@ class App(ttk.Frame):
         """Download persisted selections in their displayed priority order."""
         if self.scanning:
             self.add('Download Selected rejected: another transfer is in progress'); return
+        if not self._destination_ready():
+            self.status.set('Choose a valid destination or activate a SKU before downloading.')
+            return
         queue=DownloadQueue(Path(self.destination.get())/'.openflashair-staging'/'selection.sqlite3')
         paths=[row[0] for row in queue.pending()]
         if not paths:
             self.add('Download Selected: no queued photographs'); return
+        self._save_connection_settings(); self._snapshot_transfer_plan()
         scan_endpoint=self.endpoint.get()
         self.scanning=True; self._operation_failed=False; self._active_scan_automatic=False; self._set_panel_activity('manual','active','Downloading'); self.operation.set('Activity: downloading selected photographs'); self.status.set('Downloading selected photographs…'); self._update_badges(); self._update_scan_controls()
         if self._transfer_after is None: self._transfer_after=self.after(250,self._update_transfer_display)
         def run():
             try:
-                client=FlashAirClient(scan_endpoint)
-                available={item.path:item for item in client.discover()}
-                remotes=[available[path] for path in paths if path in available]
-                missing=[path for path in paths if path not in available]
-                engine=SyncEngine(client,Path(self.destination.get()),Path(self.destination.get())/'.openflashair-staging',naming=FilenamePolicy(self.filename_template.get(),self.filename_prefix.get()),progress=self._transfer_event)
+                engine=self.make_engine()
                 try:
+                    available={item.path:item for item in engine.client.discover()}
+                    remotes=[available[path] for path in paths if path in available]
+                    missing=[path for path in paths if path not in available]
                     value=engine.download_files(remotes,SyncOptions.photos())
                     errors=tuple(engine.last_errors) + tuple(f'{path}: no longer listed on card' for path in missing); network_error=engine.last_network_error
                 finally: engine.close()
@@ -1344,6 +1487,7 @@ class App(ttk.Frame):
         return next((item for item in self.gallery_files if item.path == path),None)
     def _completed_record(self,item):
         """Read existing history only; preview and metadata never create transfer records."""
+        if not self._destination_ready(): return None
         history_path=Path(self.destination.get())/'.openflashair-staging'/'history.sqlite3'
         if not history_path.is_file(): return None
         history=TransferHistory(history_path)
@@ -1353,6 +1497,8 @@ class App(ttk.Frame):
         return self._verified_downloads((item,)).get(item.path,(None,None))
     def _verified_downloads(self,items):
         """Authoritative history plus local-size check shared by metadata and checkmarks."""
+        if getattr(self, 'sku_enabled', None) and not self._destination_ready():
+            return {item.path:(None,None) for item in items}
         history_path=Path(self.destination.get())/'.openflashair-staging'/'history.sqlite3'
         if not history_path.is_file(): return {item.path:(None,None) for item in items}
         history=TransferHistory(history_path); results={}
@@ -1577,6 +1723,7 @@ class App(ttk.Frame):
         self._persist_selection(); self._update_badges()
     def clear_all(self): self.selected=[]; self._persist_selection(); self._update_badges()
     def _persist_selection(self):
+        if not self._destination_ready(): return
         q=DownloadQueue(Path(self.destination.get())/'.openflashair-staging'/'selection.sqlite3')
         q.replace(self.selected)
     def _update_badges(self):
