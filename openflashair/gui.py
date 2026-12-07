@@ -23,6 +23,7 @@ from .queue import DownloadQueue
 from .config_editor import ConfigEditor
 from .history import TransferHistory
 from .sku import sku_folder
+from .staging import STAGING_NAME, maintain_staging
 from .build_info import REPOSITORY, diagnostic_text
 from .media import decode_image, local_image_metadata, local_capture_time
 from .credentials import protect_secret, unprotect_secret
@@ -285,6 +286,7 @@ class App(ttk.Frame):
         self._compact_header=None; self._compact_sync_dashboard=None; self._header_layout_after=None; self.bind('<Configure>',self._header_resize,add='+'); self.after_idle(self._apply_header_layout)
         self._main_window=root; self._last_window_state='normal'; self._geometry_after=None; self._tray=None; self._tray_actions=queue.SimpleQueue(); self._tray_hidden=False; self._tray_poll_after=None; self._restore_window_geometry(); root.bind('<Configure>',self._remember_window_geometry,add='+'); root.bind('<Unmap>',self._main_window_unmapped,add='+'); root.protocol('WM_DELETE_WINDOW',self._close_main_window)
         self._apply_log_state()
+        self._maintain_destination_stage()
     def _create_settings_button(self):
         """A full-size Canvas button keeps the approved vector gear sharp at any DPI."""
         scale=max(1.0,float(self.tk.call('tk','scaling'))/(96/72))
@@ -668,6 +670,7 @@ class App(ttk.Frame):
             self.sku_display.set('General-purpose mode')
         self._save_connection_settings()
         self._remember_sku()
+        self._maintain_destination_stage()
         self._update_badges()
 
     def _choose_sku_parent(self):
@@ -688,7 +691,7 @@ class App(ttk.Frame):
             return
         self.active_sku=code; self.destination.set(str(selected)); self.selected=[]
         self.sku_display.set(f'Active SKU: {code}')
-        self._remember_sku(); self._update_badges(); self._refresh_visible_download_indicators()
+        self._remember_sku(); self._maintain_destination_stage(); self._update_badges(); self._refresh_visible_download_indicators()
 
     def _history_path(self):
         return self._settings_path().with_name('successful-transfers.sqlite3')
@@ -713,12 +716,19 @@ class App(ttk.Frame):
     def browse(self):
         if self.scanning or self.sku_enabled.get(): return
         p=filedialog.askdirectory(initialdir=self.destination.get())
-        if p and not self.scanning: self.destination.set(p); self.selected=[]; self._save_connection_settings(); self._update_badges()
+        if p and not self.scanning:
+            self.destination.set(p); self.selected=[]; self._save_connection_settings()
+            self._maintain_destination_stage(); self._update_badges()
+
+    def _maintain_destination_stage(self):
+        if self._destination_ready():
+            maintain_staging(Path(self.destination.get()) / STAGING_NAME, remove_empty=not self.scanning)
 
     def open_destination_folder(self):
         try:
             path=Path(self.destination.get())
             if not self._destination_ready() or not path.is_dir(): raise FileNotFoundError('Destination folder does not exist or is inaccessible')
+            self._maintain_destination_stage()
             os.startfile(str(path))
         except (OSError,AttributeError) as exc:
             messagebox.showerror('Open Folder',f'Unable to open destination folder: {exc}',parent=self.winfo_toplevel())
@@ -1190,6 +1200,7 @@ class App(ttk.Frame):
         self._connection_checked_at=datetime.now(); self.connection_status.set(state); self.connection_checked.set('Last checked: '+self._display_timestamp(self._connection_checked_at))
     def _finish_scan(self,automatic=False):
         self.scanning=False; self._transfer_plan=None
+        self._maintain_destination_stage()
         if getattr(self,'_closing',False):
             self._finish_close_main_window(); return
         if self._transfer_after is not None: self.after_cancel(self._transfer_after); self._transfer_after=None
@@ -1207,8 +1218,11 @@ class App(ttk.Frame):
         if not self._destination_ready():
             self.status.set('Choose a valid destination or activate a SKU before downloading.')
             return
-        queue=DownloadQueue(Path(self.destination.get())/'.openflashair-staging'/'selection.sqlite3')
-        paths=[row[0] for row in queue.pending()]
+        qpath=Path(self.destination.get())/STAGING_NAME/'selection.sqlite3'
+        if not qpath.is_file():
+            self.add('Download Selected: no queued photographs'); return
+        with DownloadQueue(qpath) as download_queue:
+            paths=[row[0] for row in download_queue.pending()]
         if not paths:
             self.add('Download Selected: no queued photographs'); return
         self._save_connection_settings(); self._snapshot_transfer_plan()
@@ -1490,6 +1504,7 @@ class App(ttk.Frame):
         if not self._destination_ready(): return None
         history_path=Path(self.destination.get())/'.openflashair-staging'/'history.sqlite3'
         if not history_path.is_file(): return None
+        maintain_staging(history_path.parent)
         history=TransferHistory(history_path)
         try: return history.completed(item.path,item.size,item.modified_utc.isoformat() if item.modified_utc else None)
         finally: history.close()
@@ -1501,6 +1516,7 @@ class App(ttk.Frame):
             return {item.path:(None,None) for item in items}
         history_path=Path(self.destination.get())/'.openflashair-staging'/'history.sqlite3'
         if not history_path.is_file(): return {item.path:(None,None) for item in items}
+        maintain_staging(history_path.parent)
         history=TransferHistory(history_path); results={}
         try:
             for item in items:
@@ -1724,8 +1740,12 @@ class App(ttk.Frame):
     def clear_all(self): self.selected=[]; self._persist_selection(); self._update_badges()
     def _persist_selection(self):
         if not self._destination_ready(): return
-        q=DownloadQueue(Path(self.destination.get())/'.openflashair-staging'/'selection.sqlite3')
-        q.replace(self.selected)
+        path=Path(self.destination.get())/STAGING_NAME/'selection.sqlite3'
+        if not self.selected and not path.is_file():
+            self._maintain_destination_stage()
+            return
+        with DownloadQueue(path) as q:
+            q.replace(self.selected)
     def _update_badges(self):
         self.selection_text.set(f'{len(self.selected)} selected')
         self.download_selected_button.configure(state=('normal' if self.selected and not self.scanning else 'disabled'))

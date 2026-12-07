@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import re
 
-VERSION = '0.2.0-ssc.1'
+VERSION = '0.2.0-ssc.2'
 REPOSITORY = 'https://github.com/80spizzarat/OpenFlashAir'
 
 def embedded_metadata(path=None):
