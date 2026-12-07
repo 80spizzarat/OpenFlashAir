@@ -1,0 +1,52 @@
+name: Windows source and packaging verification
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify clean Windows checkout and installer without publishing it
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $commit = (git rev-parse HEAD).Trim()
+          if (git status --porcelain) { throw 'Checkout is not clean' }
+          Write-Output "Clean source commit: $commit"
+          foreach ($name in @('LICENSE','THIRD-PARTY-NOTICES.md','licenses/pystray-LGPL-3.0.txt','openflashair/config_editor.py','openflashair/assets','vendor/pystray','packaging/OpenFlashAir-0.2.0-ssc.2.iss')) {
+            if (-not (Test-Path -LiteralPath $name)) { throw "Missing repository input: $name" }
+          }
+          python --version
+          python -m pip install --disable-pip-version-check -r requirements-windows-build.txt
+          python -m pip freeze --all
+          python -c 'import tkinter as tk; w=tk.Tk(); w.withdraw(); w.update(); w.destroy()'
+          $env:PYTHONPATH = (Resolve-Path 'vendor').Path
+          python -m unittest discover -s tests -v
+          Remove-Item Env:PYTHONPATH
+          & ./packaging/build.ps1 -ReleaseLabel '0.2.0-ssc.2' -Python (Get-Command python).Source -PystraySource (Resolve-Path 'vendor/pystray').Path -BuildCommit $commit
+          $bundle = 'dist/OpenFlashAir-0.2.0-ssc.2/OpenFlashAir'
+          python packaging/verify_packaged_resources.py $bundle
+          $metadata = Get-Content -LiteralPath "$bundle/_internal/openflashair/build-metadata.json" -Raw | ConvertFrom-Json
+          if ($metadata.commit -ne $commit -or -not $metadata.built_utc) { throw 'Incorrect embedded build metadata' }
+          $metadata | ConvertTo-Json
+          $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe'
+          if (-not (Test-Path -LiteralPath $iscc)) { $iscc = (Get-Command 'ISCC.exe' -ErrorAction Stop).Source }
+          & $iscc 'packaging/OpenFlashAir-0.2.0-ssc.2.iss'
+          Get-FileHash -Algorithm SHA256 -LiteralPath "$bundle/OpenFlashAir.exe",'outputs/OpenFlashAir-Setup-0.2.0-ssc.2.exe' |
+            ForEach-Object { Write-Output "$($_.Hash)  $(Split-Path -Leaf $_.Path)" }
+          Write-Output 'Compile verification only. No installer or binary is uploaded, installed, or executed.'
