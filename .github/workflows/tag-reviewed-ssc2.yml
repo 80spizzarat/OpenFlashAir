@@ -1,0 +1,31 @@
+name: Create reviewed OpenFlashAir source tag
+on:
+  push:
+    branches: [ops-tag-ssc2-20261207]
+    paths: ['.github/workflows/tag-reviewed-ssc2.yml']
+permissions:
+  contents: write
+jobs:
+  tag-reviewed-source:
+    if: github.repository == '80spizzarat/OpenFlashAir'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 9ebd8d032f7c11dd67af74aca9151441c4ebf70d
+          persist-credentials: true
+      - name: Push one annotated source-only tag without overwriting an existing ref
+        shell: bash
+        env:
+          EXPECTED: 9ebd8d032f7c11dd67af74aca9151441c4ebf70d
+          TAG: v0.2.0-ssc.2
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$EXPECTED"
+          ref="refs/tags/$TAG"
+          test -z "$(git ls-remote origin "$ref")"
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' tag -a "$TAG" "$EXPECTED" -m 'OpenFlashAir 0.2.0-ssc.2 reviewed source baseline; clean Windows verification 47757471529. Source tag only.'
+          git push origin "$ref"
+          test "$(git ls-remote origin "$ref^{}" | cut -f1)" = "$EXPECTED"
