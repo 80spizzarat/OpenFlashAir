@@ -1,0 +1,58 @@
+name: OpenFlashAir isolated Windows baseline qualification
+on:
+  push:
+    branches: [qual-ssc-baseline-20261207]
+    paths: ['.github/workflows/ssc-baseline-once.yml']
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12.10'
+          architecture: x64
+      - name: Verify public source and packaged dependencies
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          $zip = Join-Path $env:RUNNER_TEMP 'OpenFlashAir-0.1.1-source-CLEAN.zip'
+          Invoke-WebRequest -Uri 'https://github.com/80spizzarat/OpenFlashAir/releases/download/v0.1.1/OpenFlashAir-0.1.1-source-CLEAN.zip' -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash
+          if ($hash -ne '0A1279CEE11FB278D4C40DADB2DED21BAA3BF7640ECEBC41ABDA9587C5BEC94C') { throw 'Published source ZIP hash mismatch' }
+          Write-Output "Source ZIP SHA256: $hash. Git tag reference: 22f6ec6655b23dc211189e8e533e75598f5d765b"
+          $work = Join-Path $env:RUNNER_TEMP 'openflashair-baseline'
+          Expand-Archive -LiteralPath $zip -DestinationPath $work
+          Set-Location (Join-Path $work 'source')
+          foreach ($required in @('run_openflashair.py','openflashair/config_editor.py','openflashair/gui.py','openflashair/assets','vendor/pystray','licenses','packaging/build.ps1','packaging/OpenFlashAir-0.1.1-candidate.iss')) {
+            if (-not (Test-Path -LiteralPath $required)) { throw "Missing source prerequisite: $required" }
+          }
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath 'openflashair/config_editor.py').Hash -ne '564D75051D365941B7E503560BFAAB851241CF27172FC8EBF0D2579B51053A97') { throw 'Config editor hash mismatch' }
+          python --version
+          python -m pip install --disable-pip-version-check 'Pillow==13.0.0' 'PyInstaller==6.22.3' 'pyinstaller-hooks-contrib==2026.8' 'six==1.17.0' 'pywin32-ctypes==0.2.3' 'pefile==2024.8.26' 'altgraph==0.17.5' 'setuptools==84.0.0'
+          python -m pip freeze --all
+          foreach ($pattern in @('test_sync.py','test_transfer_chunks.py','test_config_editor.py','test_naming.py')) {
+            python -m unittest discover -s tests -p $pattern
+          }
+          python -c 'import tkinter; import openflashair.gui; print("Windows GUI import and Tcl/Tk load passed")'
+          & ./packaging/build.ps1 -ReleaseLabel '0.1.1-candidate' -Python (Get-Command python).Source -PystraySource (Resolve-Path 'vendor/pystray').Path
+          $bundle = 'dist/OpenFlashAir-0.1.1-candidate/OpenFlashAir'
+          python packaging/verify_packaged_resources.py $bundle
+          $app = Join-Path $bundle 'OpenFlashAir.exe'
+          if (-not (Test-Path -LiteralPath $app -PathType Leaf)) { throw 'Missing executable' }
+          $staging = New-Item -ItemType Directory -Path 'release-final-source'
+          Copy-Item -LiteralPath 'licenses' -Destination $staging.FullName -Recurse
+          foreach ($file in @('THIRD-PARTY-NOTICES.md','LICENSE','BUILDING.md')) {
+            Copy-Item -LiteralPath $file -Destination $staging.FullName
+          }
+          $iscc = (Get-Command 'ISCC.exe' -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6/ISCC.exe' }
+          if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) { throw 'Runner lacks Inno Setup compiler' }
+          Write-Output "Inno Setup compiler version: $((Get-Item -LiteralPath $iscc).VersionInfo.ProductVersion)"
+          & $iscc 'packaging/OpenFlashAir-0.1.1-candidate.iss'
+          $installer = 'outputs/OpenFlashAir-Setup-0.1.1-candidate.exe'
+          Get-FileHash -LiteralPath $app,$installer -Algorithm SHA256 | ForEach-Object { Write-Output "$($_.Hash)  $(Split-Path -Leaf $_.Path)" }
+          Write-Output 'Qualification only: no execution of compiled programs, no artifact upload, no release or install.'
